@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+legacy/node_modules/
+
+# Secrets (keep .env.example)
+.env
+.env.*
+!.env.example
+
+# Runtime
+.run.lock
+*.log
+npm-debug.log*
+
+# Backup output (never commit dumps or archives)
+*.sql
+*.sql.zst
+*.tar.zst
+*.zst
+
+# Build and tooling
+*.tsbuildinfo
+coverage/
+dist/
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
