@@ -148,9 +148,39 @@ grep CRON /var/log/syslog | tail      # did cron start it?
 ls -lt "$STORAGE_PATH"/*/ | head
 ```
 
+## Moving to the monthly layout (backfill)
+
+The old version wrote a full `files.tar.zst` into every run folder. The new version keeps one copy of each file in `files/`. The backfill is a one-time script that fills `files/` from the live file processor container. It sorts files into months by modified time. Each past month is streamed straight into its `YYYY-MM.tar.zst`, so no extra plain copy lands on disk. The current month goes into a plain `files/<YYYY-MM>/` folder. It does not touch DB dumps or old run folders.
+
+It runs through the same wrapper and lock as the nightly job, so the two can't run together. Run it by hand:
+
+```sh
+cd /opt/fcf-backup
+./run.sh backfill --dry-run     # prints each month, file count and bytes. Writes nothing.
+./run.sh backfill               # the real run
+echo "exit code: $?"
+```
+
+If it fails, run it again. A month whose archive already exists and passes its checks is skipped, so it carries on where it stopped.
+
+Rollout order:
+
+1. Ship the new version with the nightly cron job paused.
+2. Delete old `files.tar.zst` files by hand to free about 20 GB. Keep the newest one if there is room.
+3. Run `./run.sh backfill --dry-run`, then `./run.sh backfill`.
+4. Spot-check a few archives with `zstd -t` and a `grep` on an index.
+5. Delete the last old `files.tar.zst`.
+6. Turn the nightly cron job back on.
+
+Known risk: a file that was deleted from the container before the backfill, and exists only in an old `files.tar.zst`, is not carried over. We accepted this to save space.
+
+Old run folders (right under the tenant folder, with a `files.tar.zst` inside) are from the old layout. They age out by the same rules as DB dumps.
+
 ## Restoring a backup
 
-Both restore commands overwrite live data. Try a scratch database first.
+These commands overwrite live data. Try a scratch database first.
+
+### DB
 
 ```sh
 B=$STORAGE_PATH/<tenant-uuid>/db/<run-folder>
@@ -164,18 +194,49 @@ zstd -t "$B"/db.sql.zst
 # DB, into a scratch database first
 docker exec -e MYSQL_PWD "$DB" mysql -u <user> -e 'CREATE DATABASE restore_test'
 zstd -dc "$B"/db.sql.zst | docker exec -i -e MYSQL_PWD "$DB" mysql -u <user> restore_test
+```
 
-# files: packed months first (oldest first), then plain month folders
-# find one file's month with: grep -l <name> $STORAGE_PATH/<tenant-uuid>/files/*.index.txt
-for A in $STORAGE_PATH/<tenant-uuid>/files/*.tar.zst; do
+### Whole tenant's files
+
+Unpack every archive into `/data`, oldest first, then copy the current month's plain folder. The names sort by month, so the glob is already oldest first. Paths inside start with the tenant UUID, so they land in the right place.
+
+```sh
+FP=$(docker ps --filter name=_file_processor -q)
+F=$STORAGE_PATH/<tenant-uuid>/files
+
+for A in "$F"/*.tar.zst; do
   zstd -dc "$A" | docker exec -i "$FP" tar -xf - -C /data
 done
-for M in $STORAGE_PATH/<tenant-uuid>/files/*/; do
+for M in "$F"/*/; do
   tar -C "$M" -cf - . | docker exec -i "$FP" tar -xf - -C /data
 done
 ```
 
-Only restore from a folder that has a `manifest.json`. A folder without one is from a run that didn't finish.
+A full restore also brings back files that were deleted on purpose, because files are kept forever.
+
+### One file
+
+Find the month with `grep` on the indexes. The path starts with the tenant UUID.
+
+```sh
+F=$STORAGE_PATH/<tenant-uuid>/files
+grep -F '<part of the file name>' "$F"/*.index.txt
+```
+
+If the match is in `2026-10.index.txt`, unpack only that file from `2026-10.tar.zst`. Use the exact path from the index:
+
+```sh
+zstd -dc "$F"/2026-10.tar.zst | docker exec -i "$FP" tar -xf - -C /data '<tenant-uuid>/path/from/index'
+```
+
+If there is no match in an index, look in the plain folder of the current month:
+
+```sh
+find "$F"/*/ -name '<file name>'
+tar -C "$F/2026-12" -cf - '<tenant-uuid>/path/to/file' | docker exec -i "$FP" tar -xf - -C /data
+```
+
+Only restore a DB from a folder that has a `manifest.json`. A folder without one is from a run that didn't finish.
 
 ## Development
 
