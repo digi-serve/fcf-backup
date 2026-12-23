@@ -12,7 +12,7 @@ Each run, for each tenant listed in `TENANT_UUIDS`:
 
 1. Finds the `_db` and `_file_processor` containers (exactly one of each, or it stops).
 2. Streams `mysqldump` from the DB container into `db.sql.zst`.
-3. Streams the tenant's files from the file processor container into `files.tar.zst`.
+3. Lists the tenant's files in the file processor container and copies only the new ones into `files/<YYYY-MM>/` (UTC month). Files are kept forever, even if deleted from the container.
 4. Writes `manifest.json` last. A folder with a manifest is a finished backup.
 5. Tries up to 3 times, 30 seconds apart. A failed try removes only its own folder.
 6. After a good backup, deletes that tenant's expired backups under `db/`, always keeping the newest few. Old-layout run folders right under the tenant folder age out by the same rules.
@@ -27,8 +27,9 @@ $STORAGE_PATH/
     db/
       2026-12-22T02.00.00Z/
         db.sql.zst
-        files.tar.zst
-        manifest.json      sizes and step timings
+        manifest.json      sizes, files copied and step timings
+    files/
+      2026-12/             plain files, paths start with <tenant-uuid>/
 ```
 
 ## Requirements
@@ -158,14 +159,16 @@ FP=$(docker ps --filter name=_file_processor -q)
 export MYSQL_PWD='<db password>'
 
 # check the archives are not damaged
-zstd -t "$B"/db.sql.zst "$B"/files.tar.zst
+zstd -t "$B"/db.sql.zst
 
 # DB, into a scratch database first
 docker exec -e MYSQL_PWD "$DB" mysql -u <user> -e 'CREATE DATABASE restore_test'
 zstd -dc "$B"/db.sql.zst | docker exec -i -e MYSQL_PWD "$DB" mysql -u <user> restore_test
 
-# files
-zstd -dc "$B"/files.tar.zst | docker exec -i "$FP" tar -xf - -C /data
+# files (every month folder under files/, oldest first)
+for M in $STORAGE_PATH/<tenant-uuid>/files/*/; do
+  tar -C "$M" -cf - . | docker exec -i "$FP" tar -xf - -C /data
+done
 ```
 
 Only restore from a folder that has a `manifest.json`. A folder without one is from a run that didn't finish.

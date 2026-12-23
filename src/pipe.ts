@@ -3,11 +3,11 @@ import { stat } from "node:fs/promises";
 
 export type PipeResult = { bytes: number; ms: number };
 
-type Exit = { code: number | null; signal: string | null; error?: Error };
+export type Exit = { code: number | null; signal: string | null; error?: Error };
 
 const MAX_STDERR = 4000;
 
-function watch(child: ChildProcess): { done: Promise<Exit>; stderr: () => string } {
+export function watch(child: ChildProcess): { done: Promise<Exit>; stderr: () => string } {
   let text = "";
   child.stderr?.on("data", (chunk: Buffer) => {
     if (text.length < MAX_STDERR) text += chunk.toString();
@@ -19,7 +19,7 @@ function watch(child: ChildProcess): { done: Promise<Exit>; stderr: () => string
   return { done, stderr: () => text.trim() };
 }
 
-function describe(name: string, exit: Exit, stderr: string): string | null {
+export function describe(name: string, exit: Exit, stderr: string): string | null {
   if (exit.error) return `${name} could not start: ${exit.error.message}`;
   if (exit.code === 0) return null;
   const how = exit.signal ? `was killed by ${exit.signal}` : `exited with code ${exit.code}`;

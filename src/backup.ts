@@ -1,11 +1,13 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { dirExistsInContainer, dockerExecArgs } from "./docker.ts";
-import { info, timeStep } from "./log.ts";
+import { dockerExecArgs } from "./docker.ts";
+import { copyPlannedFiles, FILES_ROOT, listTenantFiles, type FilesResult } from "./files.ts";
+import { planNewFiles } from "./files-plan.ts";
+import { info, timeStep, warn } from "./log.ts";
 import { streamToZstd } from "./pipe.ts";
 import type { Settings } from "./config.ts";
 
-export const FILES_ROOT = "/data";
+export { FILES_ROOT };
 
 export type Manifest = {
   toolVersion: string;
@@ -13,6 +15,7 @@ export type Manifest = {
   startedAt: string;
   finishedAt: string;
   files: Record<string, number>;
+  filesStep: FilesResult;
   stepsMs: Record<string, number>;
 };
 
@@ -69,23 +72,12 @@ export async function backupTenant(options: {
       }),
     );
 
-    const filesOut = path.join(runDir, "files.tar.zst");
-    const files = await timeStep(`files archive (${tenant})`, async () => {
-      if (await dirExistsInContainer(fileContainer, `${FILES_ROOT}/${tenant}`)) {
-        // Relative to /data, so the archive unpacks to <uuid>/...
-        return streamToZstd({
-          command: "docker",
-          args: dockerExecArgs(fileContainer, ["tar", "-C", FILES_ROOT, "-cf", "-", tenant]),
-          outFile: filesOut,
-        });
-      }
-      // No folder is not a failure: write a valid empty archive.
-      info(`No folder for tenant ${tenant} in the file processor, writing an empty archive`);
-      return streamToZstd({
-        command: "tar",
-        args: ["-cf", "-", "-T", "/dev/null"],
-        outFile: filesOut,
-      });
+    const filesDir = path.join(settings.storagePath, tenant, "files");
+    const files = await timeStep(`files copy (${tenant})`, async () => {
+      const listing = await listTenantFiles(fileContainer, tenant);
+      const plan = await planNewFiles({ listing, filesDir, now: start });
+      for (const p of plan.skipped) warn(`Tenant ${tenant}: skipping path with a newline: ${JSON.stringify(p)}`);
+      return copyPlannedFiles({ container: fileContainer, plan, filesDir });
     });
 
     const manifest: Manifest = {
@@ -95,14 +87,16 @@ export async function backupTenant(options: {
       finishedAt: new Date().toISOString(),
       files: {
         "db.sql.zst": dump.result.bytes,
-        "files.tar.zst": files.result.bytes,
       },
+      filesStep: files.result,
       stepsMs: { db: dump.ms, files: files.ms },
     };
     const tmp = path.join(runDir, "manifest.json.tmp");
     await writeFile(tmp, JSON.stringify(manifest, null, 2) + "\n");
     await rename(tmp, path.join(runDir, "manifest.json"));
-    info(`Backup done for tenant ${tenant}`);
+    info(
+      `Backup done for tenant ${tenant}: ${files.result.filesCopied} files copied, ${files.result.bytesCopied} bytes`,
+    );
     return manifest;
   } catch (err) {
     await rm(runDir, { recursive: true, force: true });
