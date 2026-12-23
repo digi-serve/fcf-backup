@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/digi-serve/fcf-backup/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/digi-serve/fcf-backup/actions/workflows/ci.yml)
 
-Nightly backups for AppBuilder tenants that run in Docker. For each tenant, it dumps the MySQL database, archives the tenant's uploaded files, pings Healthchecks.io, and cleans up old backups.
+Nightly backups for AppBuilder tenants that run in Docker. For each tenant, it dumps the MySQL database, copies the tenant's new uploaded files, pings Healthchecks.io, and cleans up old backups.
 
 > **Status:** the TypeScript rewrite described here is in progress. Until it ships, the old script `index.js` is what runs. It moves to `legacy/index.js` during the rewrite. See `.scratch/PLAN.md` and `.scratch/PRD.md` for the plan.
 
@@ -36,7 +36,7 @@ $STORAGE_PATH/
 
 - Linux server with Docker
 - Node 22.18 or newer (Node 24 LTS is best), installed system-wide
-- `zstd`
+- `zstd` (for the DB dump)
 - `flock` (part of util-linux, almost always there)
 
 There are no runtime dependencies, so there's no `npm install` on the server.
@@ -72,7 +72,7 @@ Copy `.env.example` to `.env` and fill it in.
     curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
     sudo apt-get install -y nodejs
     ```
-3. Install zstd:
+3. Install zstd (used for the DB dump):
     ```sh
     sudo apt-get install -y zstd
     ```
@@ -150,27 +150,42 @@ ls -lt "$STORAGE_PATH"/*/ | head
 
 ## Moving to the monthly layout (backfill)
 
-The old version wrote a full `files.tar.zst` into every run folder. The new version keeps one copy of each file in `files/`. The backfill is a one-time script that fills `files/` from the live file processor container. It sorts files into months by modified time. Each past month is streamed straight into its `YYYY-MM.tar.zst`, so no extra plain copy lands on disk. The current month goes into a plain `files/<YYYY-MM>/` folder. It does not touch DB dumps or old run folders.
+The old version wrote a full `files.tar.zst` into every run folder. The new version keeps one copy of each file in `files/`. The backfill is a one-time script that fills `files/` from the live file processor container. It sorts files into months by modified time (UTC) and copies each month into its plain `files/<YYYY-MM>/` folder, the same way the nightly job does. Files dated in the current month or later go into the current month's folder. It does not touch DB dumps or old run folders.
 
 It runs through the same wrapper and lock as the nightly job, so the two can't run together. Run it by hand:
 
 ```sh
 cd /opt/fcf-backup
-./run.sh backfill --dry-run     # prints each month, file count and bytes. Writes nothing.
+./run.sh backfill --dry-run     # prints file count and size per month, plus a total. Writes nothing.
 ./run.sh backfill               # the real run
 echo "exit code: $?"
 ```
 
-If it fails, run it again. A month whose archive already exists and passes its checks is skipped, so it carries on where it stopped.
+The dry run prints lines like these for each tenant:
+
+```
+Tenant <tenant-uuid>:
+  files/2026-10/: would copy 1520 files, 2.1 GB
+  files/2026-11/: would copy 830 files, 1.4 GB
+  Total: 2350 files, 3.5 GB
+```
+
+If it fails, run it again. A file counts as backed up when any month folder already has the same path with the same size, so a rerun copies only what is missing.
 
 Rollout order:
 
 1. Ship the new version with the nightly cron job paused.
-2. Delete old `files.tar.zst` files by hand to free about 20 GB. Keep the newest one if there is room.
-3. Run `./run.sh backfill --dry-run`, then `./run.sh backfill`.
-4. Spot-check a few archives with `zstd -t` and a `grep` on an index.
-5. Delete the last old `files.tar.zst`.
-6. Turn the nightly cron job back on.
+2. Delete old `files.tar.zst` files by hand to free space. Keep the newest one if there is room.
+3. Run `./run.sh backfill --dry-run`. Check that the totals for all tenants together fit in the free disk space (`df -h "$STORAGE_PATH"`). The plain copy should be about the size of one old `files.tar.zst`.
+4. Run `./run.sh backfill`.
+5. Spot-check a few months. The file count in each month folder should match the dry run, and a few files you know about should be there:
+    ```sh
+    F=$STORAGE_PATH/<tenant-uuid>/files
+    find "$F/2026-10" -type f | wc -l       # same as "would copy" for files/2026-10/
+    find "$F" -name '<known file name>'
+    ```
+6. Delete the last old `files.tar.zst`.
+7. Turn the nightly cron job back on.
 
 Known risk: a file that was deleted from the container before the backfill, and exists only in an old `files.tar.zst`, is not carried over. We accepted this to save space.
 
@@ -188,7 +203,7 @@ DB=$(docker ps --filter name=_db -q)
 FP=$(docker ps --filter name=_file_processor -q)
 export MYSQL_PWD='<db password>'
 
-# check the archives are not damaged
+# check the dump is not damaged
 zstd -t "$B"/db.sql.zst
 
 # DB, into a scratch database first
@@ -198,15 +213,12 @@ zstd -dc "$B"/db.sql.zst | docker exec -i -e MYSQL_PWD "$DB" mysql -u <user> res
 
 ### Whole tenant's files
 
-Unpack every archive into `/data`, oldest first, then copy the current month's plain folder. The names sort by month, so the glob is already oldest first. Paths inside start with the tenant UUID, so they land in the right place.
+Copy every month folder into `/data`, oldest first. The names sort by month, so the glob is already oldest first. Paths inside start with the tenant UUID, so they land in the right place.
 
 ```sh
 FP=$(docker ps --filter name=_file_processor -q)
 F=$STORAGE_PATH/<tenant-uuid>/files
 
-for A in "$F"/*.tar.zst; do
-  zstd -dc "$A" | docker exec -i "$FP" tar -xf - -C /data
-done
 for M in "$F"/*/; do
   tar -C "$M" -cf - . | docker exec -i "$FP" tar -xf - -C /data
 done
@@ -216,24 +228,18 @@ A full restore also brings back files that were deleted on purpose, because file
 
 ### One file
 
-Find the month with `grep` on the indexes. The path starts with the tenant UUID.
+Find it across the month folders. The path inside a month folder starts with the tenant UUID.
 
 ```sh
+FP=$(docker ps --filter name=_file_processor -q)
 F=$STORAGE_PATH/<tenant-uuid>/files
-grep -F '<part of the file name>' "$F"/*.index.txt
+find "$F" -name '<file name>'
 ```
 
-If the match is in `2026-10.index.txt`, unpack only that file from `2026-10.tar.zst`. Use the exact path from the index:
+If it prints `$F/2026-10/<tenant-uuid>/path/to/file`, copy that one file back from the `2026-10` folder:
 
 ```sh
-zstd -dc "$F"/2026-10.tar.zst | docker exec -i "$FP" tar -xf - -C /data '<tenant-uuid>/path/from/index'
-```
-
-If there is no match in an index, look in the plain folder of the current month:
-
-```sh
-find "$F"/*/ -name '<file name>'
-tar -C "$F/2026-12" -cf - '<tenant-uuid>/path/to/file' | docker exec -i "$FP" tar -xf - -C /data
+tar -C "$F/2026-10" -cf - '<tenant-uuid>/path/to/file' | docker exec -i "$FP" tar -xf - -C /data
 ```
 
 Only restore a DB from a folder that has a `manifest.json`. A folder without one is from a run that didn't finish.
