@@ -4,7 +4,8 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { packMonth } from "../src/pack.ts";
+import { archivePasses, buildArchive, packMonth } from "../src/pack.ts";
+import { streamToZstd } from "../src/pipe.ts";
 
 const T = "11111111-1111-1111-1111-111111111111";
 
@@ -78,4 +79,71 @@ test("an empty folder is removed with no archive", async () => {
   await mkdir(path.join(dir, "2026-11", T), { recursive: true });
   assert.equal(await packMonth({ filesDir: dir, month: "2026-11" }), "removed-empty");
   assert.deepEqual(await ls(dir), []);
+});
+
+test("buildArchive writes an archive and index that pass, and archivePasses agrees", async () => {
+  const src = await mkdtemp(path.join(tmpdir(), "fcf-bsrc-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "fcf-bdst-"));
+  await mkdir(path.join(src, "u"), { recursive: true });
+  await writeFile(path.join(src, "u", "a"), "hello");
+  await buildArchive({
+    filesDir: dir,
+    month: "2026-10",
+    files: ["u/a"],
+    fill: (tmp) => streamToZstd({ command: "tar", args: ["-C", src, "-cf", "-", "u/a"], outFile: tmp }).then(() => {}),
+  });
+  assert.equal(await archivePasses(dir, "2026-10"), true);
+  assert.deepEqual((await readdir(dir)).sort(), ["2026-10.index.txt", "2026-10.tar.zst"]);
+  assert.equal(await readFile(path.join(dir, "2026-10.index.txt"), "utf8"), "u/a\n");
+});
+
+test("buildArchive leaves no .tmp file when the stream or the check fails", async () => {
+  const src = await mkdtemp(path.join(tmpdir(), "fcf-bsrc-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "fcf-bdst-"));
+  await mkdir(path.join(src, "u"), { recursive: true });
+  await writeFile(path.join(src, "u", "a"), "hello");
+  // the archive holds u/a but the index says u/b
+  await assert.rejects(
+    buildArchive({
+      filesDir: dir,
+      month: "2026-10",
+      files: ["u/b"],
+      fill: (tmp) => streamToZstd({ command: "tar", args: ["-C", src, "-cf", "-", "u/a"], outFile: tmp }).then(() => {}),
+    }),
+  );
+  await assert.rejects(
+    buildArchive({
+      filesDir: dir,
+      month: "2026-11",
+      files: ["u/a"],
+      fill: (tmp) => streamToZstd({ command: "tar", args: ["-C", src, "-cf", "-", "u/nope"], outFile: tmp }).then(() => {}),
+    }),
+  );
+  assert.deepEqual(await readdir(dir), []);
+  assert.equal(await archivePasses(dir, "2026-10"), false);
+});
+
+test("archivePasses is false for an archive with no index or a different index", async () => {
+  const src = await mkdtemp(path.join(tmpdir(), "fcf-bsrc-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "fcf-bdst-"));
+  await mkdir(path.join(src, "u"), { recursive: true });
+  await writeFile(path.join(src, "u", "a"), "hello");
+  await streamToZstd({ command: "tar", args: ["-C", src, "-cf", "-", "u/a"], outFile: path.join(dir, "2026-10.tar.zst") });
+  assert.equal(await archivePasses(dir, "2026-10"), false);
+  await writeFile(path.join(dir, "2026-10.index.txt"), "u/other\n");
+  assert.equal(await archivePasses(dir, "2026-10"), false);
+});
+
+test("buildArchive creates the files folder when it is missing", async () => {
+  const src = await mkdtemp(path.join(tmpdir(), "fcf-bsrc-"));
+  const dir = path.join(await mkdtemp(path.join(tmpdir(), "fcf-bdst-")), "files");
+  await mkdir(path.join(src, "u"), { recursive: true });
+  await writeFile(path.join(src, "u", "a"), "hello");
+  await buildArchive({
+    filesDir: dir,
+    month: "2026-10",
+    files: ["u/a"],
+    fill: (tmp) => streamToZstd({ command: "tar", args: ["-C", src, "-cf", "-", "u/a"], outFile: tmp }).then(() => {}),
+  });
+  assert.equal(await archivePasses(dir, "2026-10"), true);
 });

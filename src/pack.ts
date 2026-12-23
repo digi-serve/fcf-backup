@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, streamToZstd, watch } from "./pipe.ts";
 
@@ -68,6 +68,52 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
+// Writes files/<month>.tar.zst and files/<month>.index.txt for a sorted file
+// list. `fill` must write the archive to the temp path it is given (the temp
+// index is already there). The archive is tested and its file list compared to
+// the list before the renames. Any failure removes the temp files and throws.
+export async function buildArchive(options: {
+  filesDir: string;
+  month: string;
+  files: string[];
+  fill: (tmpArchive: string, tmpIndex: string) => Promise<void>;
+}): Promise<void> {
+  const { filesDir, month, files } = options;
+  const archive = path.join(filesDir, `${month}.tar.zst`);
+  const index = path.join(filesDir, `${month}.index.txt`);
+  const tmpArchive = `${archive}.tmp`;
+  const tmpIndex = `${index}.tmp`;
+  await mkdir(filesDir, { recursive: true });
+  try {
+    await writeFile(tmpIndex, files.map((f) => f + "\n").join(""));
+    await options.fill(tmpArchive, tmpIndex);
+    const inArchive = await listArchive(tmpArchive);
+    if (!sameList(inArchive, files)) throw new Error(`${month}: archive file list does not match the index`);
+    // Archive first: a crash after this leaves an archive with no index, which
+    // counts as not done, and the next run builds again. An index with no
+    // archive would make the nightly job think files are backed up.
+    await rename(tmpArchive, archive);
+    await rename(tmpIndex, index);
+  } catch (err) {
+    await rm(tmpArchive, { force: true });
+    await rm(tmpIndex, { force: true });
+    throw err;
+  }
+}
+
+// True if files/<month>.tar.zst and its index both exist and the archive tests
+// fine and lists exactly the files in the index.
+export async function archivePasses(filesDir: string, month: string): Promise<boolean> {
+  const archive = path.join(filesDir, `${month}.tar.zst`);
+  const index = path.join(filesDir, `${month}.index.txt`);
+  try {
+    const wanted = (await readFile(index, "utf8")).split("\n").filter((l) => l !== "").sort();
+    return sameList(await listArchive(archive), wanted);
+  } catch {
+    return false;
+  }
+}
+
 // Packs files/<month>/ into files/<month>.tar.zst with files/<month>.index.txt.
 // The folder is deleted only after the archive tests fine and its file list
 // matches the index. Any failure removes the temp files, leaves the folder
@@ -77,8 +123,6 @@ export async function packMonth(options: { filesDir: string; month: string }): P
   const folder = path.join(filesDir, month);
   const archive = path.join(filesDir, `${month}.tar.zst`);
   const index = path.join(filesDir, `${month}.index.txt`);
-  const tmpArchive = `${archive}.tmp`;
-  const tmpIndex = `${index}.tmp`;
 
   const files = await listFolderFiles(folder);
 
@@ -99,24 +143,17 @@ export async function packMonth(options: { filesDir: string; month: string }): P
     return "removed-empty";
   }
 
-  try {
-    await writeFile(tmpIndex, files.map((f) => f + "\n").join(""));
-    await streamToZstd({
-      command: "tar",
-      args: ["-C", folder, "-cf", "-", "-T", tmpIndex],
-      outFile: tmpArchive,
-    });
-    const inArchive = await listArchive(tmpArchive);
-    if (!sameList(inArchive, files)) throw new Error(`${month}: archive file list does not match the index`);
-    // Index first: a crash after this leaves the folder and the index, and the
-    // next night packs again.
-    await rename(tmpIndex, index);
-    await rename(tmpArchive, archive);
-  } catch (err) {
-    await rm(tmpArchive, { force: true });
-    await rm(tmpIndex, { force: true });
-    throw err;
-  }
+  await buildArchive({
+    filesDir,
+    month,
+    files,
+    fill: (tmpArchive, tmpIndex) =>
+      streamToZstd({
+        command: "tar",
+        args: ["-C", folder, "-cf", "-", "-T", tmpIndex],
+        outFile: tmpArchive,
+      }).then(() => {}),
+  });
   await rm(folder, { recursive: true, force: true });
   return "packed";
 }

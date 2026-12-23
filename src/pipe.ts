@@ -33,12 +33,18 @@ export async function streamToZstd(options: {
   args: string[];
   outFile: string;
   env?: NodeJS.ProcessEnv;
+  // Written to the producer's stdin, then closed. Without it, stdin is ignored.
+  input?: string;
 }): Promise<PipeResult> {
   const started = Date.now();
   const producer = spawn(options.command, options.args, {
     env: options.env ?? process.env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
+  if (options.input !== undefined) {
+    producer.stdin!.on("error", () => {}); // a dead producer is reported by its exit
+    producer.stdin!.end(options.input);
+  }
   const zstd = spawn("zstd", ["-T0", "-q", "-o", options.outFile], {
     stdio: ["pipe", "ignore", "pipe"],
   });

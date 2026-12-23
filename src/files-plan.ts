@@ -101,3 +101,76 @@ export async function planNewFiles(options: {
   }
   return { month, copy, bytes, pack, skipped };
 }
+
+export type BackfillMonth = {
+  month: string;
+  files: ListedFile[];
+  bytes: number;
+  // The archive and its index are already there. The backfill still tests the
+  // archive before it trusts this.
+  archived: boolean;
+};
+
+export type BackfillPlan = {
+  // Current month (UTC). Its files go in the plain folder files/<month>/.
+  month: string;
+  copy: ListedFile[];
+  bytes: number;
+  // Past months, oldest first.
+  months: BackfillMonth[];
+  skipped: string[];
+};
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Like planNewFiles, but for the one-time move: groups the container's files
+// by the UTC month of their modified time. Past months become archives, the
+// current month (and anything dated later) the plain folder. Reads the files/
+// folder, writes nothing.
+export async function planBackfill(options: {
+  listing: ListedFile[];
+  filesDir: string;
+  now: Date;
+}): Promise<BackfillPlan> {
+  const { listing, filesDir, now } = options;
+  const month = monthKey(now);
+  const indexed = await readIndexedPaths(filesDir);
+  const current = await readFolderSizes(path.join(filesDir, month));
+
+  const byMonth = new Map<string, ListedFile[]>();
+  const copy: ListedFile[] = [];
+  const skipped: string[] = [];
+  let bytes = 0;
+  for (const file of listing) {
+    if (file.path.includes("\n")) {
+      skipped.push(file.path);
+      continue;
+    }
+    const m = monthKey(new Date(file.mtimeMs));
+    if (m >= month) {
+      if (indexed.has(file.path) || current.get(file.path) === file.size) continue;
+      copy.push(file);
+      bytes += file.size;
+    } else {
+      const list = byMonth.get(m) ?? [];
+      list.push(file);
+      byMonth.set(m, list);
+    }
+  }
+
+  const months: BackfillMonth[] = [];
+  for (const m of [...byMonth.keys()].sort()) {
+    const files = byMonth.get(m)!;
+    const archived =
+      (await exists(path.join(filesDir, `${m}.tar.zst`))) && (await exists(path.join(filesDir, `${m}.index.txt`)));
+    months.push({ month: m, files, bytes: files.reduce((n, f) => n + f.size, 0), archived });
+  }
+  return { month, copy, bytes, months, skipped };
+}
