@@ -5,7 +5,7 @@ import type { Settings } from "./config.ts";
 import { findContainer, requireTools } from "./docker.ts";
 import { listTenantFiles } from "./files.ts";
 import { planNewFiles } from "./files-plan.ts";
-import { hideSecret, info, warn } from "./log.ts";
+import { formatBytes, hideSecret, info, warn } from "./log.ts";
 
 // Does the same start-up work as a real run, then prints what a real run would
 // do. Writes, deletes and pings nothing. Throws on any setup problem.
@@ -35,7 +35,7 @@ export async function dryRun(options: {
     info(`Tenant ${tenant}:`);
     info(`  DB name: ${tenantDbName(settings, tenant)}`);
     info(`  File folder: ${filesDir}${listing.length === 0 ? " (no files found)" : ""}`);
-    info(`  Files: would copy ${plan.copy.length} new files (${plan.bytes} bytes) into files/${plan.month}/`);
+    info(`  Files: would copy ${plan.copy.length} new files (${formatBytes(plan.bytes)}) into files/${plan.month}/`);
     if (plan.pack.length > 0) info(`  Files: would pack ${plan.pack.length} months: ${plan.pack.join(", ")}`);
     else info("  Files: would pack no months");
     for (const p of plan.skipped) warn(`  Would skip path with a newline: ${JSON.stringify(p)}`);

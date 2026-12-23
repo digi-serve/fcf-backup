@@ -3,7 +3,7 @@ import { loadSettingsFromDisk, type Settings } from "./config.ts";
 import { findContainer, requireTools } from "./docker.ts";
 import { copyPlannedFiles, FILES_ROOT, listTenantFiles } from "./files.ts";
 import { planBackfill, type BackfillMonth, type BackfillPlan } from "./files-plan.ts";
-import { error, hideSecret, info, warn } from "./log.ts";
+import { error, formatBytes, hideSecret, info, warn } from "./log.ts";
 import { archivePasses, buildArchive } from "./pack.ts";
 import { streamToZstd } from "./pipe.ts";
 
@@ -34,10 +34,10 @@ async function printPlan(tenant: string, filesDir: string, plan: BackfillPlan): 
   for (const m of plan.months) {
     const skip = m.archived && (await archivePasses(filesDir, m.month));
     const what = skip ? "would skip (archive passes its checks)" : m.archived ? "would rewrite (archive fails its checks)" : "would write";
-    info(`  ${m.month}.tar.zst: ${what}, ${m.files.length} files, ${m.bytes} bytes`);
+    info(`  ${m.month}.tar.zst: ${what}, ${m.files.length} files, ${formatBytes(m.bytes)}`);
   }
   if (plan.months.length === 0) info("  No past months to write");
-  info(`  files/${plan.month}/: would copy ${plan.copy.length} files, ${plan.bytes} bytes`);
+  info(`  files/${plan.month}/: would copy ${plan.copy.length} files, ${formatBytes(plan.bytes)}`);
   for (const p of plan.skipped) warn(`  Would skip path with a newline: ${JSON.stringify(p)}`);
 }
 
