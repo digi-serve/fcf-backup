@@ -12,7 +12,7 @@ Each run, for each tenant listed in `TENANT_UUIDS`:
 
 1. Finds the `_db` and `_file_processor` containers (exactly one of each, or it stops).
 2. Streams `mysqldump` from the DB container into `db.sql.zst`.
-3. Packs each past month's folder into `YYYY-MM.tar.zst` plus `YYYY-MM.index.txt` (tested and checked against the index first; a pack problem is only a warning and retried the next night). Then lists the tenant's files in the file processor container and copies only the new ones into `files/<YYYY-MM>/` (UTC month). Files are kept forever, even if deleted from the container.
+3. Lists the tenant's files in the file processor container and copies only the new ones into `files/<YYYY-MM>/` (UTC month). A file counts as backed up when any month folder already has the same path with the same size. Past months stay plain folders. Files are kept forever, even if deleted from the container.
 4. Writes `manifest.json` last. A folder with a manifest is a finished backup.
 5. Tries up to 3 times, 30 seconds apart. A failed try removes only its own folder.
 6. After a good backup, deletes that tenant's expired backups under `db/`, always keeping the newest few. Old-layout run folders right under the tenant folder age out by the same rules.

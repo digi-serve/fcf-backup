@@ -73,7 +73,7 @@ async function tarCopy(container: string, paths: string[], destDir: string): Pro
   if (problems.length > 0) throw new Error(problems.join("; "));
 }
 
-export type FilesResult = { filesCopied: number; bytesCopied: number; monthsPacked: number };
+export type FilesResult = { filesCopied: number; bytesCopied: number };
 
 // Copies the planned files into files/<month>/ and checks every size against
 // the listing. A bad file is removed and fails the step, so the next try
@@ -84,7 +84,7 @@ export async function copyPlannedFiles(options: {
   filesDir: string;
 }): Promise<FilesResult> {
   const { container, plan, filesDir } = options;
-  if (plan.copy.length === 0) return { filesCopied: 0, bytesCopied: 0, monthsPacked: 0 };
+  if (plan.copy.length === 0) return { filesCopied: 0, bytesCopied: 0 };
   const dest = path.join(filesDir, plan.month);
   await tarCopy(container, plan.copy.map((f) => f.path), dest);
 
@@ -105,5 +105,5 @@ export async function copyPlannedFiles(options: {
   if (bad.length > 0) {
     throw new Error(`${bad.length} copied file(s) had the wrong size and were removed: ${bad.slice(0, 5).join(", ")}`);
   }
-  return { filesCopied: plan.copy.length, bytesCopied: plan.bytes, monthsPacked: 0 };
+  return { filesCopied: plan.copy.length, bytesCopied: plan.bytes };
 }

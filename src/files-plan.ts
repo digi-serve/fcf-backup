@@ -10,8 +10,6 @@ export type FilesPlan = {
   month: string;
   copy: ListedFile[];
   bytes: number;
-  // Past months (YYYY-MM) that still have a plain folder to pack, oldest first.
-  pack: string[];
   // Paths with a newline in them. They cannot be stored safely.
   skipped: string[];
 };
@@ -29,7 +27,8 @@ async function readOrEmpty<T>(read: () => Promise<T[]>): Promise<T[]> {
   }
 }
 
-// Every path listed in the YYYY-MM.index.txt files of a files/ folder.
+// Every path listed in the YYYY-MM.index.txt files of a files/ folder. Only the
+// backfill still reads these, until it copies into plain month folders.
 async function readIndexedPaths(filesDir: string): Promise<Set<string>> {
   const names = await readOrEmpty(() => readdir(filesDir));
   const paths = new Set<string>();
@@ -56,18 +55,31 @@ async function readFolderSizes(root: string): Promise<Map<string, number>> {
   return sizes;
 }
 
-// Past month folders (before `month`) still sitting in files/.
-async function readPastMonthFolders(filesDir: string, month: string): Promise<string[]> {
+// Every month folder (YYYY-MM) in files/, any month.
+async function readMonthFolders(filesDir: string): Promise<string[]> {
   const entries = await readOrEmpty(() => readdir(filesDir, { withFileTypes: true }));
-  return entries
-    .filter((e) => e.isDirectory() && /^\d{4}-\d{2}$/.test(e.name) && e.name < month)
-    .map((e) => e.name)
-    .sort();
+  return entries.filter((e) => e.isDirectory() && /^\d{4}-\d{2}$/.test(e.name)).map((e) => e.name);
+}
+
+// Path -> sizes seen for that path across every month folder. A path can sit
+// in more than one month, for example when a wrong-size copy was redone.
+async function readBackedUpSizes(filesDir: string): Promise<Map<string, Set<number>>> {
+  const sizes = new Map<string, Set<number>>();
+  for (const month of await readMonthFolders(filesDir)) {
+    for (const [p, size] of await readFolderSizes(path.join(filesDir, month))) {
+      const seen = sizes.get(p) ?? new Set<number>();
+      seen.add(size);
+      sizes.set(p, seen);
+    }
+  }
+  return sizes;
 }
 
 // Decides which container files are new and must be copied into the current
-// month. Reads the tenant's files/ folder, writes nothing. Files gone from the
-// container are never planned for removal: the backup keeps everything.
+// month. A file counts as backed up when any month folder holds the same path
+// with the same size. Reads the tenant's files/ folder, writes nothing. Files
+// gone from the container are never planned for removal: the backup keeps
+// everything.
 export async function planNewFiles(options: {
   listing: ListedFile[];
   filesDir: string;
@@ -75,15 +87,7 @@ export async function planNewFiles(options: {
 }): Promise<FilesPlan> {
   const { listing, filesDir, now } = options;
   const month = monthKey(now);
-  const indexed = await readIndexedPaths(filesDir);
-  const current = await readFolderSizes(path.join(filesDir, month));
-  // Files in a past month folder that is not packed yet (for example a pack
-  // failed last night) are backed up too, so they are not copied twice.
-  const pack = await readPastMonthFolders(filesDir, month);
-  const unpacked = new Map<string, number>();
-  for (const m of pack) {
-    for (const [p, size] of await readFolderSizes(path.join(filesDir, m))) unpacked.set(p, size);
-  }
+  const backedUp = await readBackedUpSizes(filesDir);
 
   const copy: ListedFile[] = [];
   const skipped: string[] = [];
@@ -93,13 +97,11 @@ export async function planNewFiles(options: {
       skipped.push(file.path);
       continue;
     }
-    if (indexed.has(file.path)) continue;
-    if (current.get(file.path) === file.size) continue; // wrong size falls through
-    if (unpacked.get(file.path) === file.size) continue;
+    if (backedUp.get(file.path)?.has(file.size)) continue; // wrong size falls through
     copy.push(file);
     bytes += file.size;
   }
-  return { month, copy, bytes, pack, skipped };
+  return { month, copy, bytes, skipped };
 }
 
 export type BackfillMonth = {

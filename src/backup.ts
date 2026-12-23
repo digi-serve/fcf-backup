@@ -2,7 +2,6 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { dockerExecArgs } from "./docker.ts";
 import { copyPlannedFiles, FILES_ROOT, listTenantFiles, type FilesResult } from "./files.ts";
-import { packMonth } from "./pack.ts";
 import { planNewFiles } from "./files-plan.ts";
 import { info, timeStep, warn } from "./log.ts";
 import { streamToZstd } from "./pipe.ts";
@@ -78,18 +77,7 @@ export async function backupTenant(options: {
       const listing = await listTenantFiles(fileContainer, tenant);
       const plan = await planNewFiles({ listing, filesDir, now: start });
       for (const p of plan.skipped) warn(`Tenant ${tenant}: skipping path with a newline: ${JSON.stringify(p)}`);
-      // A pack problem is a warning only: the folder stays and we try tomorrow.
-      let monthsPacked = 0;
-      for (const month of plan.pack) {
-        try {
-          const outcome = await packMonth({ filesDir, month });
-          if (outcome === "packed") monthsPacked++;
-        } catch (err) {
-          warn(`Tenant ${tenant}: could not pack ${month}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      const copied = await copyPlannedFiles({ container: fileContainer, plan, filesDir });
-      return { ...copied, monthsPacked };
+      return copyPlannedFiles({ container: fileContainer, plan, filesDir });
     });
 
     const manifest: Manifest = {
@@ -107,7 +95,7 @@ export async function backupTenant(options: {
     await writeFile(tmp, JSON.stringify(manifest, null, 2) + "\n");
     await rename(tmp, path.join(runDir, "manifest.json"));
     info(
-      `Backup done for tenant ${tenant}: ${files.result.filesCopied} files copied, ${files.result.bytesCopied} bytes, ${files.result.monthsPacked} months packed`,
+      `Backup done for tenant ${tenant}: ${files.result.filesCopied} files copied, ${files.result.bytesCopied} bytes`,
     );
     return manifest;
   } catch (err) {

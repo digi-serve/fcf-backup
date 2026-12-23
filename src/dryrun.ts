@@ -36,8 +36,6 @@ export async function dryRun(options: {
     info(`  DB name: ${tenantDbName(settings, tenant)}`);
     info(`  File folder: ${filesDir}${listing.length === 0 ? " (no files found)" : ""}`);
     info(`  Files: would copy ${plan.copy.length} new files (${formatBytes(plan.bytes)}) into files/${plan.month}/`);
-    if (plan.pack.length > 0) info(`  Files: would pack ${plan.pack.length} months: ${plan.pack.join(", ")}`);
-    else info("  Files: would pack no months");
     for (const p of plan.skipped) warn(`  Would skip path with a newline: ${JSON.stringify(p)}`);
     info(`  Run folder: ${path.join(tenantDir, "db", currentRun)}`);
 
