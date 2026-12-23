@@ -86,3 +86,23 @@ export async function planCleanup(options: {
 
   return plan;
 }
+
+// Cleanup for one tenant, in two passes with the same rules:
+// - <tenant>/db/, where run folders now live
+// - the tenant folder itself, for run folders from the old layout
+// Only folders named like run folders are ever planned, so db/ and files/
+// can never be listed.
+export async function planTenantCleanup(options: {
+  tenantDir: string;
+  now: Date;
+  currentRun: string;
+  currentRunPending?: boolean;
+  expirationDays: number;
+  minBackupsToKeep: number;
+}): Promise<CleanupItem[]> {
+  const { tenantDir, currentRunPending, ...rest } = options;
+  const dbPlan = await planCleanup({ ...rest, tenantDir: path.join(tenantDir, "db"), currentRunPending });
+  // The current run lives in db/, so it does not count in the old layout.
+  const oldPlan = await planCleanup({ ...rest, tenantDir });
+  return [...dbPlan, ...oldPlan];
+}

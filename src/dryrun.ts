@@ -1,6 +1,6 @@
 import path from "node:path";
 import { FILES_ROOT, runFolderName, tenantDbName } from "./backup.ts";
-import { planCleanup } from "./cleanup.ts";
+import { planTenantCleanup } from "./cleanup.ts";
 import type { Settings } from "./config.ts";
 import { dirExistsInContainer, findContainer, requireTools } from "./docker.ts";
 import { hideSecret, info } from "./log.ts";
@@ -32,9 +32,9 @@ export async function dryRun(options: {
     info(`Tenant ${tenant}:`);
     info(`  DB name: ${tenantDbName(settings, tenant)}`);
     info(`  File folder: ${filesDir}${hasFiles ? "" : " (not found, an empty archive would be written)"}`);
-    info(`  Run folder: ${path.join(tenantDir, currentRun)}`);
+    info(`  Run folder: ${path.join(tenantDir, "db", currentRun)}`);
 
-    const plan = await planCleanup({
+    const plan = await planTenantCleanup({
       tenantDir,
       now,
       currentRun,

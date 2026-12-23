@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { backupTenant, runFolderName } from "./backup.ts";
-import { planCleanup } from "./cleanup.ts";
+import { planTenantCleanup } from "./cleanup.ts";
 import { loadSettingsFromDisk, type Settings } from "./config.ts";
 import { dryRun } from "./dryrun.ts";
 import { findContainer, requireTools } from "./docker.ts";
@@ -94,7 +94,7 @@ async function runBackups(onHealthUrl: (url: string | undefined) => void): Promi
 // A cleanup problem is logged but never fails the run: the backup itself worked.
 async function cleanTenant(settings: Settings, tenant: string, currentRun: string): Promise<void> {
   try {
-    const plan = await planCleanup({
+    const plan = await planTenantCleanup({
       tenantDir: path.join(settings.storagePath, tenant),
       now: new Date(),
       currentRun,

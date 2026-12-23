@@ -15,7 +15,7 @@ Each run, for each tenant listed in `TENANT_UUIDS`:
 3. Streams the tenant's files from the file processor container into `files.tar.zst`.
 4. Writes `manifest.json` last. A folder with a manifest is a finished backup.
 5. Tries up to 3 times, 30 seconds apart. A failed try removes only its own folder.
-6. After a good backup, deletes that tenant's expired backups, always keeping the newest few.
+6. After a good backup, deletes that tenant's expired backups under `db/`, always keeping the newest few. Old-layout run folders right under the tenant folder age out by the same rules.
 
 Then it sends one Healthchecks ping (success, or fail with a summary) and exits 0 if every tenant worked, or 1 if not.
 
@@ -24,10 +24,11 @@ Backups on disk:
 ```
 $STORAGE_PATH/
   <tenant-uuid>/
-    2026-12-22T02.00.00Z/
-      db.sql.zst
-      files.tar.zst
-      manifest.json      sizes and step timings
+    db/
+      2026-12-22T02.00.00Z/
+        db.sql.zst
+        files.tar.zst
+        manifest.json      sizes and step timings
 ```
 
 ## Requirements
@@ -48,7 +49,7 @@ Copy `.env.example` to `.env` and fill it in.
 | `AB_PATH` | yes | | AppBuilder folder. DB user, password and name are read from its `config/local.js`. |
 | `STORAGE_PATH` | yes | | Where backups are written |
 | `TENANT_UUIDS` | yes | | Tenants to back up, comma separated |
-| `FILE_EXPIRATION_IN_DAYS` | yes | | Delete finished backups older than this |
+| `DB_EXPIRATION_IN_DAYS` | yes | | Delete finished DB backups older than this. The old name `FILE_EXPIRATION_IN_DAYS` still works if this is missing. |
 | `MIN_BACKUPS_TO_KEEP` | no | `3` | Always keep this many newest backups, however old |
 | `HEALTH_CHECK_URL` | no | | Healthchecks.io ping URL. If empty, no pings are sent. |
 | `DB_CONTAINER_FILTER` | no | `_db` | Docker name filter for the DB container |
@@ -104,7 +105,7 @@ Copy `.env.example` to `.env` and fill it in.
     ```sh
     ./run.sh; echo "exit code: $?"
     ls -lh "$STORAGE_PATH"/*/
-    cat "$STORAGE_PATH"/*/*/manifest.json
+    cat "$STORAGE_PATH"/*/db/*/manifest.json
     ```
     Exit code 0 and a `manifest.json` in each new folder means it worked.
 
@@ -151,7 +152,7 @@ ls -lt "$STORAGE_PATH"/*/ | head
 Both restore commands overwrite live data. Try a scratch database first.
 
 ```sh
-B=$STORAGE_PATH/<tenant-uuid>/<run-folder>
+B=$STORAGE_PATH/<tenant-uuid>/db/<run-folder>
 DB=$(docker ps --filter name=_db -q)
 FP=$(docker ps --filter name=_file_processor -q)
 export MYSQL_PWD='<db password>'

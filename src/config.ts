@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { warn } from "./log.ts";
 
 export type Settings = {
   abPath: string;
@@ -79,7 +80,16 @@ export function loadSettings(env: Env, abConfig: AbConfig): Settings {
     return value;
   };
 
-  const expirationDays = number("FILE_EXPIRATION_IN_DAYS", { min: 1, label: "at least 1" });
+  // DB_EXPIRATION_IN_DAYS wins. FILE_EXPIRATION_IN_DAYS is the old name.
+  let expirationDays = 0;
+  if (env["DB_EXPIRATION_IN_DAYS"]?.trim()) {
+    expirationDays = number("DB_EXPIRATION_IN_DAYS", { min: 1, label: "at least 1" });
+  } else if (env["FILE_EXPIRATION_IN_DAYS"]?.trim()) {
+    warn("FILE_EXPIRATION_IN_DAYS is the old name. Please rename it to DB_EXPIRATION_IN_DAYS.");
+    expirationDays = number("FILE_EXPIRATION_IN_DAYS", { min: 1, label: "at least 1" });
+  } else {
+    problems.push("DB_EXPIRATION_IN_DAYS is required (the old name FILE_EXPIRATION_IN_DAYS also works)");
+  }
   const minBackupsToKeep = number("MIN_BACKUPS_TO_KEEP", { default: 3, min: 1, label: "at least 1" });
   const retryCount = number("RETRY_COUNT", { default: 3, min: 1, label: "at least 1" });
   const retryDelaySeconds = number("RETRY_DELAY_SECONDS", { default: 30, min: 0, label: "0 or more" });

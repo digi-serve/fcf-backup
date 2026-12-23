@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { planCleanup } from "../src/cleanup.ts";
+import { planCleanup, planTenantCleanup } from "../src/cleanup.ts";
 import { runFolderName } from "../src/backup.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -20,10 +20,10 @@ after(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-// A fresh tenant folder for each test.
+// A fresh db/ folder (inside a fresh tenant folder) for each test.
 async function tenantDir(): Promise<string> {
-  const dir = path.join(root, `tenant-${counter++}`);
-  await mkdir(dir);
+  const dir = path.join(root, `tenant-${counter++}`, "db");
+  await mkdir(dir, { recursive: true });
   return dir;
 }
 
@@ -218,4 +218,58 @@ test("pending current run counts as a kept backup (dry run)", async () => {
   });
   assert.deepEqual(names(withPending), [a]);
   assert.ok(b && c);
+});
+
+function planTenant(tenant: string, minBackupsToKeep = 3) {
+  return planTenantCleanup({
+    tenantDir: tenant,
+    now: NOW,
+    currentRun: CURRENT,
+    expirationDays: 30,
+    minBackupsToKeep,
+  });
+}
+
+test("old-layout run folders right under the tenant folder still expire", async () => {
+  const db = await tenantDir();
+  const tenant = path.dirname(db);
+  await finished(tenant, nameDaysAgo(1));
+  await finished(tenant, nameDaysAgo(2));
+  await finished(tenant, nameDaysAgo(3));
+  const old = await finished(tenant, nameDaysAgo(40));
+  const result = await planTenant(tenant);
+  assert.deepEqual(result, [{ name: old, path: path.join(tenant, old), reason: "expired" }]);
+});
+
+test("old-layout folders keep the newest few, however old", async () => {
+  const db = await tenantDir();
+  const tenant = path.dirname(db);
+  await finished(tenant, nameDaysAgo(100));
+  await finished(tenant, nameDaysAgo(101));
+  const gone = await finished(tenant, nameDaysAgo(102));
+  assert.deepEqual(names(await planTenant(tenant, 2)), [gone]);
+});
+
+test("both places are planned and db/ and files/ are never listed", async () => {
+  const db = await tenantDir();
+  const tenant = path.dirname(db);
+  await mkdir(path.join(tenant, "files", "2020-01"), { recursive: true });
+  await finished(db, nameDaysAgo(1));
+  await finished(db, nameDaysAgo(2));
+  await finished(db, nameDaysAgo(3));
+  const newGone = await finished(db, nameDaysAgo(60));
+  await finished(tenant, nameDaysAgo(1));
+  await finished(tenant, nameDaysAgo(2));
+  await finished(tenant, nameDaysAgo(3));
+  const oldGone = await finished(tenant, nameDaysAgo(70));
+  const result = await planTenant(tenant);
+  assert.deepEqual(names(result), [newGone, oldGone].sort());
+  assert.ok(result.every((r) => path.basename(r.path) !== "db" && path.basename(r.path) !== "files"));
+});
+
+test("a tenant folder with no db/ folder yet plans only the old layout", async () => {
+  const tenant = path.join(root, `tenant-${counter++}`);
+  await mkdir(tenant);
+  const old = await broken(tenant, nameDaysAgo(5));
+  assert.deepEqual(names(await planTenant(tenant)), [old]);
 });

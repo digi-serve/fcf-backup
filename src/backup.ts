@@ -40,7 +40,7 @@ export async function backupTenant(options: {
 }): Promise<Manifest> {
   const { settings, dbContainer, fileContainer, tenant } = options;
   const start = options.start ?? new Date();
-  const runDir = path.join(settings.storagePath, tenant, runFolderName(start));
+  const runDir = path.join(settings.storagePath, tenant, "db", runFolderName(start));
 
   info(`Backing up tenant ${tenant} into ${runDir}`);
   await mkdir(path.dirname(runDir), { recursive: true });

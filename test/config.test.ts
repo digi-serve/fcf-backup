@@ -9,7 +9,7 @@ const env = {
   AB_PATH: "/ab",
   STORAGE_PATH: "/backups",
   TENANT_UUIDS: `${A},${B}`,
-  FILE_EXPIRATION_IN_DAYS: "30",
+  DB_EXPIRATION_IN_DAYS: "30",
 };
 const ab = { datastores: { appbuilder: { user: "u", password: "p", database: "db" } } };
 
@@ -64,7 +64,7 @@ test("defaults are applied to optional settings", () => {
 
 test("missing required values are all named", () => {
   const msg = problems({}, ab);
-  for (const name of ["AB_PATH", "STORAGE_PATH", "TENANT_UUIDS", "FILE_EXPIRATION_IN_DAYS"]) {
+  for (const name of ["AB_PATH", "STORAGE_PATH", "TENANT_UUIDS", "DB_EXPIRATION_IN_DAYS"]) {
     assert.match(msg, new RegExp(`${name} is required`));
   }
 });
@@ -90,12 +90,12 @@ test("a list with only commas is an error", () => {
 test("non-numeric and non-sensible numbers are rejected", () => {
   const msg = problems({
     ...env,
-    FILE_EXPIRATION_IN_DAYS: "abc",
+    DB_EXPIRATION_IN_DAYS: "abc",
     MIN_BACKUPS_TO_KEEP: "0",
     RETRY_COUNT: "-1",
     RETRY_DELAY_SECONDS: "1.5",
   });
-  assert.match(msg, /FILE_EXPIRATION_IN_DAYS must be a whole number, got "abc"/);
+  assert.match(msg, /DB_EXPIRATION_IN_DAYS must be a whole number, got "abc"/);
   assert.match(msg, /MIN_BACKUPS_TO_KEEP must be at least 1/);
   assert.match(msg, /RETRY_COUNT must be at least 1/);
   assert.match(msg, /RETRY_DELAY_SECONDS must be a whole number/);
@@ -114,9 +114,28 @@ test("missing DB user, password or name is named", () => {
 });
 
 test("several problems are reported together in one error", () => {
-  const msg = problems({ ...env, TENANT_UUIDS: "bad", FILE_EXPIRATION_IN_DAYS: "x", STORAGE_PATH: "" }, {});
+  const msg = problems({ ...env, TENANT_UUIDS: "bad", DB_EXPIRATION_IN_DAYS: "x", STORAGE_PATH: "" }, {});
   assert.match(msg, /STORAGE_PATH is required/);
   assert.match(msg, /"bad"/);
-  assert.match(msg, /FILE_EXPIRATION_IN_DAYS/);
+  assert.match(msg, /DB_EXPIRATION_IN_DAYS/);
   assert.match(msg, /datastores\.appbuilder\.password/);
+});
+
+test("DB_EXPIRATION_IN_DAYS wins over FILE_EXPIRATION_IN_DAYS", () => {
+  const s = loadSettings({ ...env, DB_EXPIRATION_IN_DAYS: "10", FILE_EXPIRATION_IN_DAYS: "99" }, ab);
+  assert.equal(s.expirationDays, 10);
+});
+
+test("FILE_EXPIRATION_IN_DAYS alone still works and logs a note", (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const { DB_EXPIRATION_IN_DAYS: _unused, ...rest } = env;
+  const s = loadSettings({ ...rest, FILE_EXPIRATION_IN_DAYS: "14" }, ab);
+  assert.equal(s.expirationDays, 14);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(String(warn.mock.calls[0]!.arguments[0]), /FILE_EXPIRATION_IN_DAYS is the old name/);
+});
+
+test("neither expiration name set is a settings error", () => {
+  const { DB_EXPIRATION_IN_DAYS: _unused, ...rest } = env;
+  assert.match(problems(rest), /DB_EXPIRATION_IN_DAYS is required/);
 });
