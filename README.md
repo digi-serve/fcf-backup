@@ -12,7 +12,7 @@ Each run, for each tenant listed in `TENANT_UUIDS`:
 
 1. Finds the `_db` and `_file_processor` containers (exactly one of each, or it stops).
 2. Streams `mysqldump` from the DB container into `db.sql.zst`.
-3. Lists the tenant's files in the file processor container and copies only the new ones into `files/<YYYY-MM>/` (UTC month). Files are kept forever, even if deleted from the container.
+3. Packs each past month's folder into `YYYY-MM.tar.zst` plus `YYYY-MM.index.txt` (tested and checked against the index first; a pack problem is only a warning and retried the next night). Then lists the tenant's files in the file processor container and copies only the new ones into `files/<YYYY-MM>/` (UTC month). Files are kept forever, even if deleted from the container.
 4. Writes `manifest.json` last. A folder with a manifest is a finished backup.
 5. Tries up to 3 times, 30 seconds apart. A failed try removes only its own folder.
 6. After a good backup, deletes that tenant's expired backups under `db/`, always keeping the newest few. Old-layout run folders right under the tenant folder age out by the same rules.
@@ -165,7 +165,11 @@ zstd -t "$B"/db.sql.zst
 docker exec -e MYSQL_PWD "$DB" mysql -u <user> -e 'CREATE DATABASE restore_test'
 zstd -dc "$B"/db.sql.zst | docker exec -i -e MYSQL_PWD "$DB" mysql -u <user> restore_test
 
-# files (every month folder under files/, oldest first)
+# files: packed months first (oldest first), then plain month folders
+# find one file's month with: grep -l <name> $STORAGE_PATH/<tenant-uuid>/files/*.index.txt
+for A in $STORAGE_PATH/<tenant-uuid>/files/*.tar.zst; do
+  zstd -dc "$A" | docker exec -i "$FP" tar -xf - -C /data
+done
 for M in $STORAGE_PATH/<tenant-uuid>/files/*/; do
   tar -C "$M" -cf - . | docker exec -i "$FP" tar -xf - -C /data
 done

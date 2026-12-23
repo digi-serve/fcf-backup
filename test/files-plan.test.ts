@@ -47,14 +47,15 @@ test("the month rolls over at UTC midnight on the 1st", async () => {
   assert.equal(before.copy.length, 0);
   const after = await planNewFiles({ listing: [f("a")], filesDir: dir, now: new Date("2027-01-01T00:00:00.000Z") });
   assert.equal(after.month, "2027-01");
-  assert.equal(after.copy.length, 1);
+  assert.equal(after.copy.length, 0); // December's folder is now a past month
+  assert.deepEqual(after.pack, ["2026-12"]);
 });
 
 test("files deleted from the container are never planned for removal", async () => {
   const dir = await filesDir();
   await put(path.join(dir, "2026-12", T, "gone"), "abc");
   const plan = await planNewFiles({ listing: [], filesDir: dir, now: NOW });
-  assert.deepEqual(plan, { month: "2026-12", copy: [], bytes: 0, skipped: [] });
+  assert.deepEqual(plan, { month: "2026-12", copy: [], bytes: 0, pack: [], skipped: [] });
 });
 
 test("a path with a newline is skipped", async () => {
@@ -69,4 +70,13 @@ test("parses a NUL-separated listing, even with tabs and newlines in names", () 
     { path: `${T}/a\tb\n`, size: 5, mtimeMs: 1700000000500 },
     { path: `${T}/c`, size: 7, mtimeMs: 1000 },
   ]);
+});
+
+test("a past-month folder is planned for packing, and its files are not copied again", async () => {
+  const dir = await filesDir();
+  await put(path.join(dir, "2026-11", T, "old"), "abc");
+  await mkdir(path.join(dir, "2026-12", T), { recursive: true });
+  const plan = await planNewFiles({ listing: [f("old"), f("new")], filesDir: dir, now: NOW });
+  assert.deepEqual(plan.pack, ["2026-11"]);
+  assert.deepEqual(plan.copy.map((x) => x.path), [`${T}/new`]);
 });

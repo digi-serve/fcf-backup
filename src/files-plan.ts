@@ -10,6 +10,8 @@ export type FilesPlan = {
   month: string;
   copy: ListedFile[];
   bytes: number;
+  // Past months (YYYY-MM) that still have a plain folder to pack, oldest first.
+  pack: string[];
   // Paths with a newline in them. They cannot be stored safely.
   skipped: string[];
 };
@@ -54,6 +56,15 @@ async function readFolderSizes(root: string): Promise<Map<string, number>> {
   return sizes;
 }
 
+// Past month folders (before `month`) still sitting in files/.
+async function readPastMonthFolders(filesDir: string, month: string): Promise<string[]> {
+  const entries = await readOrEmpty(() => readdir(filesDir, { withFileTypes: true }));
+  return entries
+    .filter((e) => e.isDirectory() && /^\d{4}-\d{2}$/.test(e.name) && e.name < month)
+    .map((e) => e.name)
+    .sort();
+}
+
 // Decides which container files are new and must be copied into the current
 // month. Reads the tenant's files/ folder, writes nothing. Files gone from the
 // container are never planned for removal: the backup keeps everything.
@@ -66,6 +77,13 @@ export async function planNewFiles(options: {
   const month = monthKey(now);
   const indexed = await readIndexedPaths(filesDir);
   const current = await readFolderSizes(path.join(filesDir, month));
+  // Files in a past month folder that is not packed yet (for example a pack
+  // failed last night) are backed up too, so they are not copied twice.
+  const pack = await readPastMonthFolders(filesDir, month);
+  const unpacked = new Map<string, number>();
+  for (const m of pack) {
+    for (const [p, size] of await readFolderSizes(path.join(filesDir, m))) unpacked.set(p, size);
+  }
 
   const copy: ListedFile[] = [];
   const skipped: string[] = [];
@@ -77,8 +95,9 @@ export async function planNewFiles(options: {
     }
     if (indexed.has(file.path)) continue;
     if (current.get(file.path) === file.size) continue; // wrong size falls through
+    if (unpacked.get(file.path) === file.size) continue;
     copy.push(file);
     bytes += file.size;
   }
-  return { month, copy, bytes, skipped };
+  return { month, copy, bytes, pack, skipped };
 }
