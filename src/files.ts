@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { dirExistsInContainer, dockerExecArgs } from "./docker.ts";
-import type { FilesPlan, ListedFile } from "./files-plan.ts";
+import type { ListedFile, MonthCopy } from "./files-plan.ts";
 import { describe, watch } from "./pipe.ts";
 
 export const FILES_ROOT = "/data";
@@ -80,7 +80,7 @@ export type FilesResult = { filesCopied: number; bytesCopied: number };
 // copies it again.
 export async function copyPlannedFiles(options: {
   container: string;
-  plan: FilesPlan;
+  plan: MonthCopy;
   filesDir: string;
 }): Promise<FilesResult> {
   const { container, plan, filesDir } = options;

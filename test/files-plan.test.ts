@@ -57,14 +57,6 @@ test("a file with the right size in one month and the wrong size in another is s
   assert.equal(plan.copy.length, 0);
 });
 
-test("index files and archives are ignored", async () => {
-  const dir = await filesDir();
-  await put(path.join(dir, "2026-10.index.txt"), `${T}/old\n`);
-  await put(path.join(dir, "2026-10.tar.zst"), "x");
-  const plan = await planNewFiles({ listing: [f("old")], filesDir: dir, now: NOW });
-  assert.deepEqual(plan.copy.map((x) => x.path), [`${T}/old`]);
-});
-
 test("the month rolls over at UTC midnight on the 1st", async () => {
   const dir = await filesDir();
   await put(path.join(dir, "2026-12", T, "a"), "abc");
@@ -102,58 +94,79 @@ const at = (name: string, iso: string, size = 3): ListedFile => ({
   mtimeMs: Date.parse(iso),
 });
 
-test("backfill groups by modified time and puts the current month in the plain folder", async () => {
+test("backfill groups by modified time and puts the current month and later in the current month", async () => {
   const plan = await planBackfill({
     listing: [
+      at("e", "2026-12-22T00:00:00.000Z"),
       at("a", "2026-10-31T23:59:59.000Z"),
       at("b", "2026-11-01T00:00:00.000Z", 5),
       at("c", "2026-11-15T00:00:00.000Z", 7),
       at("d", "2026-12-01T00:00:00.000Z"),
-      at("e", "2026-12-22T00:00:00.000Z"),
+      at("f", "2027-03-01T00:00:00.000Z", 2),
     ],
     filesDir: await filesDir(),
     now: NOW,
   });
   assert.deepEqual(
-    plan.months.map((m) => [m.month, m.files.map((x) => x.path), m.bytes, m.archived]),
+    plan.months.map((m) => [m.month, m.copy.map((x) => x.path), m.bytes]),
     [
-      ["2026-10", [`${T}/a`], 3, false],
-      ["2026-11", [`${T}/b`, `${T}/c`], 12, false],
+      ["2026-10", [`${T}/a`], 3],
+      ["2026-11", [`${T}/b`, `${T}/c`], 12],
+      ["2026-12", [`${T}/e`, `${T}/d`, `${T}/f`], 8],
     ],
   );
-  assert.equal(plan.month, "2026-12");
-  assert.deepEqual(plan.copy.map((x) => x.path), [`${T}/d`, `${T}/e`]);
+  assert.equal(plan.bytes, 23);
+});
+
+test("backfill leaves out files already in any month folder with the right size", async () => {
+  const dir = await filesDir();
+  await put(path.join(dir, "2026-10", T, "a"), "abc");
+  await put(path.join(dir, "2026-12", T, "b"), "abc"); // in a different month than its mtime
+  const plan = await planBackfill({
+    listing: [
+      at("a", "2026-10-05T00:00:00.000Z"),
+      at("b", "2026-11-05T00:00:00.000Z"),
+      at("c", "2026-11-06T00:00:00.000Z"),
+      at("d", "2026-12-02T00:00:00.000Z"),
+    ],
+    filesDir: dir,
+    now: NOW,
+  });
+  assert.deepEqual(
+    plan.months.map((m) => [m.month, m.copy.map((x) => x.path)]),
+    [
+      ["2026-11", [`${T}/c`]],
+      ["2026-12", [`${T}/d`]],
+    ],
+  );
   assert.equal(plan.bytes, 6);
 });
 
-test("backfill skips months whose archive already exists", async () => {
+test("backfill after a full run plans nothing", async () => {
   const dir = await filesDir();
-  await put(path.join(dir, "2026-10.tar.zst"), "x");
-  await put(path.join(dir, "2026-10.index.txt"), `${T}/a\n`);
+  await put(path.join(dir, "2026-10", T, "a"), "abc");
+  await put(path.join(dir, "2026-12", T, "b"), "abc");
   const plan = await planBackfill({
-    listing: [at("a", "2026-10-05T00:00:00.000Z"), at("b", "2026-11-05T00:00:00.000Z")],
+    listing: [at("a", "2026-10-05T00:00:00.000Z"), at("b", "2026-12-05T00:00:00.000Z")],
     filesDir: dir,
     now: NOW,
   });
-  assert.deepEqual(plan.months.map((m) => [m.month, m.archived]), [["2026-10", true], ["2026-11", false]]);
+  assert.deepEqual(plan, { months: [], bytes: 0, skipped: [] });
 });
 
-test("backfill with an archive but no index counts as not done", async () => {
+test("backfill plans a wrong-size file again, in its modified-time month", async () => {
   const dir = await filesDir();
-  await put(path.join(dir, "2026-10.tar.zst"), "x");
-  const plan = await planBackfill({ listing: [at("a", "2026-10-05T00:00:00.000Z")], filesDir: dir, now: NOW });
-  assert.equal(plan.months[0]!.archived, false);
+  await put(path.join(dir, "2026-10", T, "half"), "a");
+  const plan = await planBackfill({ listing: [at("half", "2026-10-05T00:00:00.000Z")], filesDir: dir, now: NOW });
+  assert.deepEqual(plan.months.map((m) => [m.month, m.copy.map((x) => x.path)]), [["2026-10", [`${T}/half`]]]);
 });
 
-test("backfill does not copy current-month files that are already there, and skips newline paths", async () => {
-  const dir = await filesDir();
-  await put(path.join(dir, "2026-12", T, "have"), "abc");
+test("backfill skips newline paths", async () => {
   const plan = await planBackfill({
-    listing: [at("have", "2026-12-02T00:00:00.000Z"), at("new", "2026-12-03T00:00:00.000Z"), at("bad\nx", "2026-10-03T00:00:00.000Z")],
-    filesDir: dir,
+    listing: [at("bad\nx", "2026-10-03T00:00:00.000Z"), at("ok", "2026-10-03T00:00:00.000Z")],
+    filesDir: await filesDir(),
     now: NOW,
   });
-  assert.deepEqual(plan.copy.map((x) => x.path), [`${T}/new`]);
-  assert.deepEqual(plan.months, []);
+  assert.deepEqual(plan.months.map((m) => [m.month, m.copy.map((x) => x.path)]), [["2026-10", [`${T}/ok`]]]);
   assert.deepEqual(plan.skipped, [`${T}/bad\nx`]);
 });

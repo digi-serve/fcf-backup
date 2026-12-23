@@ -1,15 +1,19 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
 // One regular file in the container. `path` is relative to /data, so it
 // starts with the tenant UUID. `mtimeMs` is the modified time.
 export type ListedFile = { path: string; size: number; mtimeMs: number };
 
-export type FilesPlan = {
-  // YYYY-MM in UTC. New files go into files/<month>/.
+// Files to copy into one month folder, files/<month>/.
+export type MonthCopy = {
+  // YYYY-MM in UTC.
   month: string;
   copy: ListedFile[];
   bytes: number;
+};
+
+export type FilesPlan = MonthCopy & {
   // Paths with a newline in them. They cannot be stored safely.
   skipped: string[];
 };
@@ -25,19 +29,6 @@ async function readOrEmpty<T>(read: () => Promise<T[]>): Promise<T[]> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw err;
   }
-}
-
-// Every path listed in the YYYY-MM.index.txt files of a files/ folder. Only the
-// backfill still reads these, until it copies into plain month folders.
-async function readIndexedPaths(filesDir: string): Promise<Set<string>> {
-  const names = await readOrEmpty(() => readdir(filesDir));
-  const paths = new Set<string>();
-  for (const name of names) {
-    if (!/^\d{4}-\d{2}\.index\.txt$/.test(name)) continue;
-    const text = await readFile(path.join(filesDir, name), "utf8");
-    for (const line of text.split("\n")) if (line !== "") paths.add(line);
-  }
-  return paths;
 }
 
 // Path -> size for every file under a folder, keyed relative to that folder.
@@ -104,50 +95,30 @@ export async function planNewFiles(options: {
   return { month, copy, bytes, skipped };
 }
 
-export type BackfillMonth = {
-  month: string;
-  files: ListedFile[];
-  bytes: number;
-  // The archive and its index are already there. The backfill still tests the
-  // archive before it trusts this.
-  archived: boolean;
-};
-
 export type BackfillPlan = {
-  // Current month (UTC). Its files go in the plain folder files/<month>/.
-  month: string;
-  copy: ListedFile[];
+  // Only months with something to copy, oldest first.
+  months: MonthCopy[];
+  // Total over all months.
   bytes: number;
-  // Past months, oldest first.
-  months: BackfillMonth[];
+  // Paths with a newline in them. They cannot be stored safely.
   skipped: string[];
 };
 
-async function exists(p: string): Promise<boolean> {
-  try {
-    await stat(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Like planNewFiles, but for the one-time move: groups the container's files
-// by the UTC month of their modified time. Past months become archives, the
-// current month (and anything dated later) the plain folder. Reads the files/
-// folder, writes nothing.
+// Like planNewFiles, but for the one-time move: groups the files that are not
+// backed up yet by the UTC month of their modified time. Files dated in the
+// current month or later go in the current month. Uses the same "any month
+// folder, same path and size" check, so a rerun plans only what is missing.
+// Reads the files/ folder, writes nothing.
 export async function planBackfill(options: {
   listing: ListedFile[];
   filesDir: string;
   now: Date;
 }): Promise<BackfillPlan> {
   const { listing, filesDir, now } = options;
-  const month = monthKey(now);
-  const indexed = await readIndexedPaths(filesDir);
-  const current = await readFolderSizes(path.join(filesDir, month));
+  const current = monthKey(now);
+  const backedUp = await readBackedUpSizes(filesDir);
 
-  const byMonth = new Map<string, ListedFile[]>();
-  const copy: ListedFile[] = [];
+  const byMonth = new Map<string, MonthCopy>();
   const skipped: string[] = [];
   let bytes = 0;
   for (const file of listing) {
@@ -155,24 +126,16 @@ export async function planBackfill(options: {
       skipped.push(file.path);
       continue;
     }
-    const m = monthKey(new Date(file.mtimeMs));
-    if (m >= month) {
-      if (indexed.has(file.path) || current.get(file.path) === file.size) continue;
-      copy.push(file);
-      bytes += file.size;
-    } else {
-      const list = byMonth.get(m) ?? [];
-      list.push(file);
-      byMonth.set(m, list);
-    }
+    if (backedUp.get(file.path)?.has(file.size)) continue; // wrong size falls through
+    const fileMonth = monthKey(new Date(file.mtimeMs));
+    const month = fileMonth < current ? fileMonth : current;
+    const entry = byMonth.get(month) ?? { month, copy: [], bytes: 0 };
+    entry.copy.push(file);
+    entry.bytes += file.size;
+    byMonth.set(month, entry);
+    bytes += file.size;
   }
 
-  const months: BackfillMonth[] = [];
-  for (const m of [...byMonth.keys()].sort()) {
-    const files = byMonth.get(m)!;
-    const archived =
-      (await exists(path.join(filesDir, `${m}.tar.zst`))) && (await exists(path.join(filesDir, `${m}.index.txt`)));
-    months.push({ month: m, files, bytes: files.reduce((n, f) => n + f.size, 0), archived });
-  }
-  return { month, copy, bytes, months, skipped };
+  const months = [...byMonth.keys()].sort().map((m) => byMonth.get(m)!);
+  return { months, bytes, skipped };
 }
